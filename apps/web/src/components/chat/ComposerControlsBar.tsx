@@ -6,6 +6,7 @@ import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
+import { ContextWindowRing } from "./ContextWindowRing";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
@@ -41,6 +42,7 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
 export function ComposerControlsBar(props: {
+  contextWindow: ChatComposerProps["contextWindow"];
   environmentId: EnvironmentId;
   workspaceCwd: string | null;
   routeKind: ChatComposerProps["routeKind"];
@@ -268,6 +270,7 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      {props.contextWindow ? <ContextWindowRing usage={props.contextWindow} /> : null}
       {composerModelPicker}
 
       <>

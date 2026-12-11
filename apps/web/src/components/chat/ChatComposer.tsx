@@ -1,3 +1,4 @@
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -511,6 +512,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  contextWindow: ContextWindowSnapshot | null;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -3429,6 +3431,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
+        contextWindow={props.contextWindow}
         environmentId={environmentId}
         workspaceCwd={gitCwd}
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
