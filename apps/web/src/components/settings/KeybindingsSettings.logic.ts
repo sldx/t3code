@@ -572,6 +572,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "composer.dictation": msg("Composer: Start or Finish Dictation"),
   "thread.steerQueuedMessage": msg("Queue: Send First Queued Message"),
   "thread.editQueuedMessage": msg("Queue: Edit Last Queued Message"),
+  "thread.editLastMessage": msg("Thread: Edit Last Message"),
   "thread.copyReference": msg("Copy Link: Right Panel or Thread"),
   "thread.recent.next": msg("Recent Threads: Next"),
   "thread.recent.previous": msg("Recent Threads: Previous"),

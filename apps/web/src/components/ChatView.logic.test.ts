@@ -513,8 +513,8 @@ describe("waitForRevertedMessage", () => {
       routeThreadRef: threadRef,
       threadId: threadRef.threadId,
       turnCount: 1,
-      restoreFiles: false,
       checkpoint: undefined,
+      beforeRevert: async () => {},
       draftTarget: threadRef,
       composerHasPendingAttachments: false,
       createAssetUrl: async () => {

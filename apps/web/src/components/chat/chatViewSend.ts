@@ -185,8 +185,9 @@ export async function rewindToMessage(input: {
   readonly routeThreadRef: ScopedThreadRef;
   readonly threadId: ThreadId;
   readonly turnCount: number;
-  readonly restoreFiles: boolean;
   readonly checkpoint: ReturnType<typeof findRevertCheckpoint>;
+  /** Runs after the checks and attachment copies, just before the rollback; throws to abort it. */
+  readonly beforeRevert: () => Promise<void>;
   readonly draftTarget: ScopedThreadRef | DraftId;
   readonly composerHasPendingAttachments: boolean;
   readonly createAssetUrl: Parameters<
@@ -231,6 +232,7 @@ export async function rewindToMessage(input: {
         m(msg("Make room for this message's attachments in the composer before rewinding.")),
       );
     }
+    await input.beforeRevert();
     const commandId = CommandId.make(randomUUID());
     const unrestored = await waitForRevertedMessage(
       input.routeThreadRef,
@@ -243,7 +245,7 @@ export async function rewindToMessage(input: {
             commandId,
             threadId: input.threadId,
             turnCount: input.turnCount,
-            restoreFiles: input.restoreFiles,
+            restoreFiles: false,
             ...(input.checkpoint === undefined
               ? {}
               : { checkpointId: input.checkpoint.id, scopeId: input.checkpoint.scopeId }),

@@ -222,14 +222,13 @@ describe("V2 session presentation", () => {
     const targets = (
       ordinals: ReadonlyArray<number>,
       checkpoints: ReadonlyArray<ReturnType<typeof checkpoint>>,
-      options: { threadStartCheckpointAvailable?: boolean; unsettledRunId?: RunId } = {},
+      options: { threadStartCheckpointAvailable?: boolean } = {},
     ) =>
       Object.fromEntries(
         deriveRevertTurnCountByUserMessageId({
           timelineEntries: ordinals.flatMap(turn),
           checkpoints,
           threadStartCheckpointAvailable: options.threadStartCheckpointAvailable ?? true,
-          unsettledRunId: options.unsettledRunId ?? null,
         }),
       );
 
@@ -327,9 +326,6 @@ describe("V2 session presentation", () => {
       expect(
         targets([4, 5], [checkpoint(4), checkpoint(5)], { threadStartCheckpointAvailable: false }),
       ).toEqual({ "user-5": 4 });
-      expect(targets([1, 2], [checkpoint(1), checkpoint(2)], { unsettledRunId: runId(2) })).toEqual(
-        { "user-1": 0 },
-      );
     });
 
     it("hides edit for the first run after a history gap until its predecessor loads", () => {

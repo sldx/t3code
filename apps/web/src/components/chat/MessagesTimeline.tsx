@@ -390,6 +390,8 @@ interface MessagesTimelineProps {
 export interface TimelineTurnNavigation {
   /** Jumps like the minimap arrows; false when there is no turn that way. */
   step(direction: "previous" | "next"): boolean;
+  /** Rewinds to the latest message showing "Edit from here"; false when none can. */
+  editLast(): boolean;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -1037,6 +1039,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const minimapRef = useRef<ComponentRef<typeof TimelineMinimap>>(null);
   useImperativeHandle(turnNavigationRef, () => ({
     step: (direction) => minimapRef.current?.step(direction) ?? false,
+    editLast: () => {
+      if (isRevertingCheckpoint) return false;
+      const row = rows.findLast(
+        (row) => row.kind === "message" && row.revertTurnCount !== undefined,
+      );
+      if (row?.kind !== "message" || row.revertTurnCount === undefined) return false;
+      onRevertToTurnCount(row.revertTurnCount, row.message.id);
+      return true;
+    },
   }));
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {

@@ -1,10 +1,11 @@
 import { useMessages, msg } from "gt-react";
+import * as Option from "effect/Option";
+import { resolveActiveThreadRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
-import type { SessionPhase } from "../../types";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   AuthOrchestrationOperateScope,
@@ -13,6 +14,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
   type RunId,
+  isOrchestrationV2WorkActive,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -26,9 +28,11 @@ import { type ChatMessage } from "../../types";
 import { newThreadId } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { waitForThreadShell } from "../../state/entities";
-import { openRevertConfirm } from "./ChatOverlayHosts";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { waitForAtomValue } from "../../state/waitForAtomValue";
+import { openRewindConfirm } from "./ChatOverlayHosts";
 import { assetEnvironment } from "../../state/assets";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -36,6 +40,34 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { rewindToMessage } from "./chatViewSend";
 import { makeThreadErrorSetter } from "../ChatView.logic";
+
+/**
+ * Rewinding or stopping ends native subagents; those started by turns the rewind keeps lose work.
+ * Paging drops only older runs, which the rewind keeps.
+ */
+function endsKeptNativeSubagents(projection: ThreadStructure | null, turnCount: number): boolean {
+  const discardedRunIds = new Set(
+    (projection?.runs ?? []).flatMap((run) =>
+      run.ordinal > turnCount || run.status === "rolled_back" ? [run.id] : [],
+    ),
+  );
+  const kept = (runId: RunId | null | undefined) => runId == null || !discardedRunIds.has(runId);
+  return (
+    (projection?.subagents ?? []).some(
+      (agent) =>
+        agent.origin === "provider_native" &&
+        isOrchestrationV2WorkActive(agent.status) &&
+        kept(agent.runId),
+    ) ||
+    // Unlike the shell's list, these stay populated while a run is active.
+    (projection?.providerThreads ?? []).some((thread) =>
+      (thread.pendingBackgroundTasks ?? []).some(
+        (task) => task.kind === "subagent" && task.childThreadId === undefined && kept(task.runId),
+      ),
+    )
+  );
+}
+
 interface TimelineRewindInput {
   readonly environmentId: EnvironmentId;
   readonly routeThreadRef: ScopedThreadRef;
@@ -44,9 +76,7 @@ interface TimelineRewindInput {
   readonly serverProjection: ThreadStructure | null;
   readonly activeThread: EnvironmentThreadShell | undefined;
   readonly timelineMessages: ReadonlyArray<ChatMessage>;
-  readonly phase: SessionPhase;
   readonly isSendBusy: boolean;
-  readonly isRevertingCheckpoint: boolean;
   readonly supportsConversationRollback: boolean;
   readonly activeEnvironmentUnavailable: boolean;
   readonly activeEnvironmentUnavailableLabel: string | null;
@@ -70,9 +100,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     serverProjection,
     activeThread,
     timelineMessages,
-    phase,
     isSendBusy,
-    isRevertingCheckpoint,
     supportsConversationRollback,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableLabel,
@@ -91,6 +119,9 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const revertThreadCheckpoint = useOrchestrationCommand(threadEnvironment.revertCheckpoint, {
     reportFailure: false,
   });
+  const interruptTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
   const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
@@ -98,13 +129,13 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const onRevertToTurnCount = async (
     turnCount: number,
     messageId: MessageId,
-    restoreFiles?: boolean,
+    confirmed = false,
   ) => {
     const localApi = readLocalApi();
     if (
       !localApi ||
       !activeThread ||
-      isRevertingCheckpoint ||
+      useComposerDraftStore.getState().rewindingThreadKeys.has(routeThreadKey) ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     )
       return;
@@ -131,15 +162,9 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       );
       return;
     }
-    if (phase === "running" || isSendBusy) {
-      setThreadError(
-        activeThread.id,
-        m(msg("Interrupt the current turn before reverting checkpoints.")),
-      );
-      return;
-    }
-    if (restoreFiles === undefined) {
-      openRevertConfirm(routeThreadKey, { turnCount, messageId });
+    if (isSendBusy) return;
+    if (!confirmed && endsKeptNativeSubagents(serverProjection, turnCount)) {
+      openRewindConfirm(routeThreadKey, { turnCount, messageId });
       return;
     }
 
@@ -153,13 +178,35 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       routeThreadRef,
       threadId: activeThread.id,
       turnCount,
-      restoreFiles,
       // Keep the live checkpoint identity when command context refetches a bounded window.
       checkpoint: findRevertCheckpoint(serverProjection, turnCount),
       draftTarget: composerDraftTarget,
       composerHasPendingAttachments: composerRef.current?.hasPendingAttachments() === true,
       createAssetUrl: createAttachmentAssetUrl,
       revertThreadCheckpoint,
+      // The server refuses a rewind while a run is active; delegated child threads survive both.
+      beforeRevert: async () => {
+        const details = environmentThreadDetails.stateAtom(routeThreadRef);
+        const settled = () => {
+          const data = Option.getOrNull(appAtomRegistry.get(details).data);
+          return data === null || resolveActiveThreadRun(data) === null;
+        };
+        if (settled()) return;
+        const stop = await interruptTurn({
+          environmentId,
+          input: { threadId: activeThread.id, stopDelegatedTasks: false },
+        });
+        if (
+          stop._tag === "Failure" ||
+          !(await waitForAtomValue({
+            registry: appAtomRegistry,
+            atom: details,
+            predicate: settled,
+            timeoutMs: 15_000,
+          }))
+        )
+          throw new Error(m(msg("The turn did not stop, so the chat was not rewound.")));
+      },
     });
     useComposerDraftStore.setState((store) => {
       const remaining = new Set(store.rewindingThreadKeys);
@@ -179,11 +226,11 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       });
     }
   };
-  const onRevertToTurnCountStable = useStableCallback(onRevertToTurnCount);
-  const onConfirmRevert = (turnCount: number, messageId: MessageId, restoreFiles: boolean) => {
-    void onRevertToTurnCount(turnCount, messageId, restoreFiles);
-  };
-  const onConfirmRevertStable = useStableCallback(onConfirmRevert);
+  const onRevertToTurnCountStable = useStableCallback(
+    (turnCount: number, messageId: MessageId, confirmed?: true) => {
+      void onRevertToTurnCount(turnCount, messageId, confirmed);
+    },
+  );
 
   const onForkFromRun = async (input: {
     readonly sourceThreadId: ThreadId;
@@ -232,13 +279,5 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     });
   };
   const onForkFromRunStable = useStableCallback(onForkFromRun);
-  const onRevertTimelineTurn = (targetTurnCount: number, messageId: MessageId) => {
-    void onRevertToTurnCountStable(targetTurnCount, messageId);
-  };
-  const onRevertTimelineTurnStable = useStableCallback(onRevertTimelineTurn);
-  return {
-    onConfirmRevertStable,
-    onForkFromRunStable,
-    onRevertTimelineTurnStable,
-  };
+  return { onForkFromRunStable, onRevertToTurnCountStable };
 }
