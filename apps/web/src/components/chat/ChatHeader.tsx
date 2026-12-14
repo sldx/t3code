@@ -22,10 +22,12 @@ import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type Ref,
 } from "react";
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
@@ -71,6 +73,7 @@ interface ChatHeaderProps {
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  startRenameRef?: Ref<() => boolean>;
 }
 
 function resolveRenameCommit(input: {
@@ -96,6 +99,7 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  startRenameRef,
 }: ChatHeaderProps) {
   const gt = useGT();
   const m = useMessages();
@@ -182,22 +186,31 @@ export const ChatHeader = memo(function ChatHeader({
   ]);
   const renameCommittedRef = useRef(false);
   const titleButtonRef = useRef<HTMLButtonElement>(null);
-  const startRename = () => {
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const startRename = (returnFocus: HTMLElement | null = null) => {
     if (
       !isServerThread ||
       !readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)
     )
-      return;
+      return false;
     renameCommittedRef.current = false;
+    returnFocusRef.current = returnFocus;
     setRenaming({
       environmentId: activeThreadEnvironmentId,
       threadId: activeThreadId,
       title: activeThreadTitle,
     });
+    return true;
   };
+  // The shortcut hands focus back to where it was pressed, e.g. the composer.
+  useImperativeHandle(
+    startRenameRef,
+    () => () =>
+      startRename(document.activeElement instanceof HTMLElement ? document.activeElement : null),
+  );
   const closeRename = () => {
     flushSync(() => setRenaming(null));
-    titleButtonRef.current?.focus({ preventScroll: true });
+    (returnFocusRef.current ?? titleButtonRef.current)?.focus({ preventScroll: true });
   };
   const commitRename = (title: string) => {
     setRenaming(null);
